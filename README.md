@@ -272,10 +272,21 @@ After logging into Hyprland, run `/usr/local/bin/hyprctl version` inside that se
 
 ## 7. Rebuild the LiquidNix plugin
 
-From the LiquidNix port checkout, with the environment from step 2 still active:
+With the environment from step 2 still active, copy the required shaders from upstream LiquidNix `v0.3.1` and rebuild the plugin:
 
 ```bash
+cd "$HOME" &&
+git clone --depth 1 --branch v0.3.1 https://github.com/LiquidNix/liquidnix.git liquidnix-upstream &&
+cd liquidnix-artix-repo &&
+mkdir -p prototype &&
+cp -r "$HOME/liquidnix-upstream/prototype/glass_gpu" prototype/ &&
 make -C hyprland/plugin -B
+```
+
+If `$HOME/liquidnix-upstream` already exists, skip its clone and start with `cd "$HOME/liquidnix-artix-repo"`. If the port checkout is missing, clone it first:
+
+```bash
+git clone https://github.com/llm-account911/liquidnix-artix-repo.git "$HOME/liquidnix-artix-repo"
 ```
 
 The plugin Makefile uses `pkg-config` to obtain the Hyprland headers and `LIBRARY_PATH` for link-time library selection, so the environment from step 2 must still be active.
