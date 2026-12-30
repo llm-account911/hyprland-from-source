@@ -189,7 +189,7 @@ build_cmake_project() {
 }
 ```
 
-The explicit `-DCMAKE_LIBRARY_PATH=/usr/local/lib` is important. `LDFLAGS` alone did not prevent CMake from selecting `/usr/lib/libinput.so` in the failed build.
+The explicit `-DCMAKE_LIBRARY_PATH=/usr/local/lib` helps CMake's fallback library search, but it was not sufficient by itself. Hyprland also requires the `pkgcfg_lib_deps_input` cache override shown in step 5; `LDFLAGS` alone did not prevent CMake from selecting `/usr/lib/libinput.so`.
 
 Build the dependencies in this order, waiting for each command to finish successfully before running the next:
 
@@ -225,7 +225,7 @@ sudo cmake --install Hyprland/build &&
 sudo ldconfig
 ```
 
-The printed output must contain `/usr/local/lib/libinput.so` and must not contain `/usr/lib/libinput.so`. pkg-config may print only `-linput`; the `link.txt` file is the authoritative check for CMake's selected library. If the chain stops before compilation, correct `CMAKE_LIBRARY_PATH` and rerun the complete block; do not use a stale `link.txt` file.
+The printed output must contain `/usr/local/lib/libinput.so` and must not contain `/usr/lib/libinput.so`. pkg-config may print only `-linput`; the `link.txt` file is the authoritative check for CMake's selected library. `CMAKE_LIBRARY_PATH` alone was insufficient in the failed build, so retain the `pkgcfg_lib_deps_input` override. If the chain stops before compilation, correct the CMake settings and rerun the complete block; do not use a stale `link.txt` file.
 
 ### Resume after the previous libinput link error
 
@@ -249,7 +249,18 @@ pkg-config --variable=prefix hyprland &&
 pkg-config --cflags hyprland
 ```
 
-The libinput version must be `1.33.0`. Both pkg-config prefixes must be `/usr/local`, and the Hyprland cflags must refer to `/usr/local`, not `/usr`.
+Expected version and prefix output:
+
+```text
+1.33.0
+0.57.0
+/usr/local
+/usr/local/include
+```
+
+The libinput version must be `1.33.0`, and Hyprland should report `0.57.0` for this target. The libinput prefix must be `/usr/local`; Hyprland's pkg-config prefix is `/usr/local/include`. The Hyprland cflags must include `/usr/local/include`; additional `/usr/include` entries for system dependencies are expected.
+
+Run these checks with the step 2 exports active. If you opened a new shell, reapply those exports first; otherwise pkg-config may select Artix's older libinput and cannot find `/usr/local/share/pkgconfig/hyprland.pc`.
 
 Check which libinput the Hyprland binary will load without the build shell's `LD_LIBRARY_PATH`:
 
