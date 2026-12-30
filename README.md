@@ -7,7 +7,7 @@ Build instructions for Hyprland from source for the LiquidNix port on Artix Linu
 - **Install prefix:** `/usr/local`
 - **System integration:** `NO_SYSTEMD=ON`
 
-> **Status:** This guide is based on source metadata and an Artix build attempt. libinput 1.33.0 and the dependency stack built successfully, but Hyprland's first final link failed with an undefined reference to the new libinput API. This guide adds explicit link-time and runtime precedence for `/usr/local/lib` to prevent the older system library from being selected. A complete end-to-end login test remains unverified.
+> **Status:** libinput 1.33.0 and the dependency stack have built on Artix, but Hyprland's link attempts failed with an undefined reference to the new libinput API. Inspection showed that CMake selected `/usr/lib/libinput.so` even though pkg-config reported libinput 1.33.0. This guide adds `CMAKE_LIBRARY_PATH` and a configure-only `link.txt` check before compiling Hyprland. A complete end-to-end login test remains unverified.
 >
 > Artix's packaged libinput may be older than the version required by the target Hyprland commit. This guide builds libinput 1.33.0 from source before configuring Hyprland.
 
@@ -27,7 +27,8 @@ Build instructions for Hyprland from source for the LiquidNix port on Artix Linu
 - Run the commands in the same shell that will build everything.
 - Do not paste `set -e` or `|| exit 1` into the interactive shell; either can close the terminal.
 - If a step fails, stop and fix that step. Do not continue to later steps.
-- A correct pkg-config version does not prove that the linker will select that library. Steps 2, 3, and 6 check both link-time and runtime selection.
+- Do not start the long Hyprland compilation until the `link.txt` check in step 5 passes.
+- A correct pkg-config version does not prove that CMake or the linker will select that library.
 
 ## 1. Install base tools and required libraries
 
@@ -60,12 +61,13 @@ export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig:/usr
 export LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LIBRARY_PATH="/usr/local/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 export LDFLAGS="-L/usr/local/lib${LDFLAGS:+:$LDFLAGS}"
+export CMAKE_LIBRARY_PATH="/usr/local/lib${CMAKE_LIBRARY_PATH:+:$CMAKE_LIBRARY_PATH}"
 
 mkdir -p "$HOME/src/hyprland-stack" &&
 cd "$HOME/src/hyprland-stack"
 ```
 
-`PKG_CONFIG_PATH` selects header and metadata locations. `LIBRARY_PATH` and `LDFLAGS` affect link-time library selection, while `LD_LIBRARY_PATH` affects only the build shell. CMake reads `LDFLAGS` when `cmake --fresh` initializes a new build cache.
+`PKG_CONFIG_PATH` selects header and metadata locations. `CMAKE_LIBRARY_PATH` controls CMake's `find_library()` search and is required because pkg-config may omit `-L` flags for system directories. `LIBRARY_PATH` and `LDFLAGS` affect the linker invocation, while `LD_LIBRARY_PATH` affects only the build shell.
 
 The system pkg-config directories are included explicitly so CMake can find installed packages such as `pugixml` and `tomlplusplus`.
 
@@ -157,12 +159,10 @@ pkg-config --modversion wayland-protocols
 
 If any version is too old, stop and install a newer package or use the known-good VM revisions. Do not continue with an older stack.
 
-## 4. Build the Hyprland dependency stack
-
-Define the build function:
+## 4. Define the CMake build functions
 
 ```bash
-build_cmake_project() {
+configure_cmake_project() {
     local name=$1
     local revision=$2
     shift 2
@@ -176,11 +176,20 @@ build_cmake_project() {
     cmake --fresh -S "$name" -B "$name/build" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr/local \
-        -DBUILD_TESTING=OFF "$@" &&
+        -DCMAKE_LIBRARY_PATH=/usr/local/lib \
+        -DBUILD_TESTING=OFF "$@"
+}
+
+build_cmake_project() {
+    local name=$1
+
+    configure_cmake_project "$@" || return 1
     cmake --build "$name/build" --config Release -j"${JOBS:-2}" &&
     sudo cmake --install "$name/build"
 }
 ```
+
+The explicit `-DCMAKE_LIBRARY_PATH=/usr/local/lib` is important. `LDFLAGS` alone did not prevent CMake from selecting `/usr/lib/libinput.so` in the failed build.
 
 Build the dependencies in this order, waiting for each command to finish successfully before running the next:
 
@@ -200,26 +209,31 @@ sudo ldconfig
 
 The order matters: libinput is already installed, `aquamarine` is built after it, `hyprtoolkit` requires `aquamarine`, and `hyprtoolkit-lua` requires `hyprtoolkit`. The `&&` chaining stops the sequence after a failure without closing the shell. If a step fails, fix that step and rerun it; do not skip it or continue with later dependencies.
 
-## 5. Build Hyprland
+## 5. Configure Hyprland, check the linker input, then build
 
-In the same shell, with `build_cmake_project` still defined:
+Run this as one fail-fast chain. It configures Hyprland, prints the relevant linker inputs, and starts compilation only if `link.txt` contains `/usr/local/lib/libinput.so` and does not contain `/usr/lib/libinput.so`:
 
 ```bash
-build_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTEMD=ON &&
+configure_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTEMD=ON &&
+tr ' ' '\n' < Hyprland/build/CMakeFiles/Hyprland.dir/link.txt | grep -E 'libinput|libhyprland_lib|^-L' &&
+! grep -q '/usr/lib/libinput.so' Hyprland/build/CMakeFiles/Hyprland.dir/link.txt &&
+grep -q '/usr/local/lib/libinput.so' Hyprland/build/CMakeFiles/Hyprland.dir/link.txt &&
+cmake --build Hyprland/build --config Release -j"${JOBS:-2}" &&
+sudo cmake --install Hyprland/build &&
 sudo ldconfig
 ```
 
-If the `Hyprland` directory already exists from an earlier attempt, the function checks out the target commit and reuses it. `cmake --fresh` clears the old CMake cache and reapplies the environment from step 2. Do not use the headers from the Artix `hyprland` package.
+The printed output must contain `/usr/local/lib/libinput.so` and must not contain `/usr/lib/libinput.so`. pkg-config may print only `-linput`; the `link.txt` file is the authoritative check for CMake's selected library. If the chain stops before compilation, correct `CMAKE_LIBRARY_PATH` and rerun the complete block; do not use a stale `link.txt` file.
 
 ### Resume after the previous libinput link error
 
-If you already built libinput and the dependency stack but received an undefined reference to `libinput_device_config_tap_set_multi_finger_drag_enabled`, do not rebuild libinput. Apply the step 2 exports and the linker configuration from step 3, then rerun only `aquamarine` and Hyprland:
+If you already built libinput and the dependency stack but received an undefined reference to `libinput_device_config_tap_set_multi_finger_drag_enabled`, do not rebuild libinput. Redefine the functions from step 4, apply the step 2 exports and step 3 linker configuration, and rebuild `aquamarine` with the new function:
 
 ```bash
-build_cmake_project aquamarine 590a73b01c70973ca057046fc78aa47602858e89 &&
-build_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTEMD=ON &&
-sudo ldconfig
+build_cmake_project aquamarine 590a73b01c70973ca057046fc78aa47602858e89
 ```
+
+Then rerun the complete step 5 block so Hyprland is reconfigured and checked before compilation.
 
 ## 6. Verify the installation
 
