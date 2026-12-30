@@ -3,10 +3,13 @@
 Build instructions for Hyprland from source for the LiquidNix port on Artix Linux with dinit.
 
 - **Target Hyprland commit:** `5e2143268398081cdd8f58f135f171b109afad65`
+- **Target libinput release:** `1.33.0` (commit `751f0c43cdaffa6576601dfedc1e4fb389139745`)
 - **Install prefix:** `/usr/local`
 - **System integration:** `NO_SYSTEMD=ON`
 
 > **Status:** This guide is reconstructed from Hyprland's source metadata and reference checkouts. It has not been validated as a complete end-to-end build on Artix. The dependency revisions are reference pins. If you have a known-good VM build log, use those revisions instead of mixing stacks.
+>
+> Artix's packaged libinput may be older than the version required by the target Hyprland commit. This guide builds libinput 1.33.0 from source before configuring Hyprland.
 
 ## Before you start
 
@@ -14,38 +17,43 @@ Build instructions for Hyprland from source for the LiquidNix port on Artix Linu
 - Use an empty build directory.
 - Do not mix headers or libraries from different Hyprland releases.
 - Do not use the headers from the Artix `hyprland` package for this build.
+- Do not use Artix's older libinput metadata for this build; step 3 installs libinput 1.33.0 under `/usr/local`.
 - Start a fresh Bash shell. If you previously enabled exit-on-error, disable it once:
-```bash
-set +e
-```
+
+  ```bash
+  set +e
+  ```
+
 - Run the commands in the same shell that will build everything.
+- Do not paste `set -e` or `|| exit 1` into the interactive shell; either can close the terminal.
+- If a step fails, stop and fix that step. Do not continue to later steps.
 
 ## 1. Install base tools and required libraries
 
 ```bash
 sudo pacman -Syu --needed \
-  base-devel git cmake ninja pkgconf gcc lua python \
+  base-devel git cmake ninja pkgconf gcc lua python meson \
   cairo pango pixman wayland wayland-protocols \
-  libdrm libinput libxkbcommon libxcursor libzip librsvg \
+  libdrm libxkbcommon libxcursor libzip librsvg \
   pugixml tomlplusplus libdisplay-info libei libudev hwdata \
   seatd iniparser abseil-cpp libffi readline \
   re2 muparser lcms2 libcanberra glib2 util-linux \
   libjpeg-turbo libwebp libpng giflib file \
   libglvnd mesa \
-  libxcb xcb-util-errors xcb-util-renderutil xcb-util-wm xcb-util xcb-util-image
+  libxcb xcb-util-errors xcb-util-renderutil xcb-util-wm xcb-util xcb-util-image \
+  libevdev libwacom mtdev
 ```
 
-Hyprland needs GCC 16 or newer, or Clang 19 or newer, with C++26 support. `hyprtoolkit-lua` also needs CMake 4.3 or newer and Lua 5.5 development files.
+Hyprland needs GCC 16 or newer, or Clang 19 or newer, with C++26 support. `hyprtoolkit-lua` also needs CMake 4.3 or newer and Lua 5.5 development files. libinput 1.33.0 needs Meson 0.64 or newer.
 
-The package list covers the libraries required by the pinned Hyprland and dependency CMake files. It does not install the packaged Hyprland libraries that this guide builds from source, and it does not install systemd.
-
-Optional image-format packages such as `libheif` and `libjxl` can be added if you want those formats; they are not required for the basic build.
+This package list does not install the packaged Hyprland library stack or systemd. The libinput source build in step 3 is required even if pacman installed a libinput package as a dependency of another package. Optional image-format packages such as `libheif` and `libjxl` can be added if you want those formats; they are not required for the basic build.
 
 ## 2. Select the `/usr/local` toolchain
 
 Run these in the same shell that will build everything:
 
 ```bash
+export PATH="/usr/local/bin:${PATH}"
 export CMAKE_PREFIX_PATH="/usr/local${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -60,13 +68,76 @@ Verify that pkg-config can see the required system packages before continuing:
 
 ```bash
 pkg-config --modversion pugixml &&
-pkg-config --modversion tomlplusplus &&
-pkg-config --modversion lua5.5
+pkg-config --modversion tomlplusplus
 ```
 
-Each command must print a version.
+Each command must print a version. Also inspect the available Lua metadata:
 
-## 3. Build the dependency stack
+```bash
+pkg-config --list-all | grep -i lua
+```
+
+`hyprtoolkit-lua` requires exactly Lua 5.5. If no suitable Lua 5.5 development metadata is shown, install the Artix Lua 5.5 development package before continuing.
+
+## 3. Build libinput 1.33.0 from source
+
+Run this before building `aquamarine` or Hyprland, in the empty build directory created above. If a previous attempt left `libinput/build`, remove that generated directory before rerunning; do not delete the source checkout.
+
+```bash
+build_libinput() {
+    if [ ! -d libinput/.git ]; then
+        git clone https://gitlab.freedesktop.org/libinput/libinput.git libinput || return 1
+    fi
+
+    git -C libinput checkout 751f0c43cdaffa6576601dfedc1e4fb389139745 || return 1
+
+    meson setup \
+        --prefix=/usr/local \
+        --libdir=lib \
+        --buildtype=release \
+        -Dtests=false \
+        -Ddebug-gui=false \
+        -Ddocumentation=false \
+        -Dlua-plugins=disabled \
+        libinput/build libinput || return 1
+
+    ninja -C libinput/build || return 1
+    sudo ninja -C libinput/build install || return 1
+}
+
+build_libinput &&
+sudo ldconfig
+```
+
+Tests, the debug GUI, documentation, and optional Lua plugin support are disabled to avoid unrelated dependencies. Tablet (`libwacom`) and multitouch (`mtdev`) support remain enabled. Disabling libinput's optional Lua plugin support does not remove Hyprland's separate Lua 5.5 requirement.
+
+Verify that pkg-config selects the source build, not Artix's older library:
+
+```bash
+pkg-config --modversion libinput &&
+pkg-config --variable=prefix libinput
+```
+
+Expected output:
+
+```text
+1.33.0
+/usr/local
+```
+
+If it prints `1.32.0` or `/usr`, stop and correct `PKG_CONFIG_PATH`. Do not build `aquamarine` or Hyprland against the older libinput.
+
+Hyprland's CMake also requires `xkbcommon>=1.11.0`, `wayland-server>=1.22.91`, and `wayland-protocols>=1.49`. Check these before starting the long build:
+
+```bash
+pkg-config --modversion xkbcommon &&
+pkg-config --modversion wayland-server &&
+pkg-config --modversion wayland-protocols
+```
+
+If any version is too old, stop and install a newer package or use the known-good VM revisions. Do not continue with an older stack.
+
+## 4. Build the Hyprland dependency stack
 
 Define the build function:
 
@@ -107,9 +178,9 @@ build_cmake_project hyprtoolkit-lua 5f9dbf00cb23d17385a509cdd257ffca47a3132c &&
 sudo ldconfig
 ```
 
-The `&&` chaining stops the sequence after a failure without closing the shell. If a step fails, fix that step and rerun it; do not continue with later dependencies.
+The order matters: libinput is already installed, `aquamarine` is built after it, `hyprtoolkit` requires `aquamarine`, and `hyprtoolkit-lua` requires `hyprtoolkit`. The `&&` chaining stops the sequence after a failure without closing the shell. If a step fails, fix that step and rerun it; do not skip it or continue with later dependencies.
 
-## 4. Build Hyprland
+## 5. Build Hyprland
 
 In the same shell, with `build_cmake_project` still defined:
 
@@ -118,24 +189,37 @@ build_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTE
 sudo ldconfig
 ```
 
-If the `Hyprland` directory already exists from an earlier attempt, the function checks out the target commit and reuses it. If you want a completely fresh source tree, use a new empty build directory instead.
+If the `Hyprland` directory already exists from an earlier attempt, the function checks out the target commit and reuses it. `cmake --fresh` clears the old CMake cache. Do not use the headers from the Artix `hyprland` package.
 
-## 5. Verify the installation
+## 6. Verify the installation
 
 ```bash
 test -x /usr/local/bin/Hyprland &&
 test -x /usr/local/bin/start-hyprland &&
+pkg-config --modversion libinput &&
 pkg-config --modversion hyprland &&
+pkg-config --variable=prefix libinput &&
+pkg-config --variable=prefix hyprland &&
 pkg-config --cflags hyprland
 ```
 
-The `pkg-config` output must refer to `/usr/local`, not `/usr`. After logging into Hyprland, `hyprctl version` must report the target commit:
+The libinput version must be `1.33.0`. Both pkg-config prefixes must be `/usr/local`, and the Hyprland cflags must refer to `/usr/local`, not `/usr`.
+
+Check which libinput the Hyprland binary will load without the build shell's `LD_LIBRARY_PATH`:
+
+```bash
+env -u LD_LIBRARY_PATH ldd /usr/local/bin/Hyprland | grep libinput
+```
+
+It must resolve to `/usr/local/lib/libinput.so.10`, not `/usr/lib/libinput.so.10`. If it resolves to `/usr/lib`, the login session can load the older library even though the build succeeded. Ensure `/usr/local/lib` is included in the dynamic linker configuration and rerun `sudo ldconfig` before continuing.
+
+After logging into Hyprland, run `/usr/local/bin/hyprctl version` inside that session. It must report the target commit:
 
 ```text
 5e2143268398081cdd8f58f135f171b109afad65
 ```
 
-## 6. Rebuild the LiquidNix plugin
+## 7. Rebuild the LiquidNix plugin
 
 From the LiquidNix port checkout, with the environment from step 2 still active:
 
@@ -145,7 +229,7 @@ make -C hyprland/plugin -B
 
 The plugin Makefile uses `pkg-config` to obtain the Hyprland headers, so the environment from step 2 must still be active.
 
-If you are using the packaged LiquidNix installer and its package-based Hyprland versions, its supported rebuild command is:
+If you are using the packaged LiquidNix installer, its supported rebuild command is:
 
 ```bash
 liquidnix plugin
