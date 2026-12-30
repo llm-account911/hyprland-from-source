@@ -7,7 +7,7 @@ Build instructions for Hyprland from source for the LiquidNix port on Artix Linu
 - **Install prefix:** `/usr/local`
 - **System integration:** `NO_SYSTEMD=ON`
 
-> **Status:** This guide is reconstructed from Hyprland's source metadata and reference checkouts. It has not been validated as a complete end-to-end build on Artix. The dependency revisions are reference pins. If you have a known-good VM build log, use those revisions instead of mixing stacks.
+> **Status:** This guide is based on source metadata and an Artix build attempt. libinput 1.33.0 and the dependency stack built successfully, but Hyprland's first final link failed with an undefined reference to the new libinput API. This guide adds explicit link-time and runtime precedence for `/usr/local/lib` to prevent the older system library from being selected. A complete end-to-end login test remains unverified.
 >
 > Artix's packaged libinput may be older than the version required by the target Hyprland commit. This guide builds libinput 1.33.0 from source before configuring Hyprland.
 
@@ -27,6 +27,7 @@ Build instructions for Hyprland from source for the LiquidNix port on Artix Linu
 - Run the commands in the same shell that will build everything.
 - Do not paste `set -e` or `|| exit 1` into the interactive shell; either can close the terminal.
 - If a step fails, stop and fix that step. Do not continue to later steps.
+- A correct pkg-config version does not prove that the linker will select that library. Steps 2, 3, and 6 check both link-time and runtime selection.
 
 ## 1. Install base tools and required libraries
 
@@ -57,10 +58,14 @@ export PATH="/usr/local/bin:${PATH}"
 export CMAKE_PREFIX_PATH="/usr/local${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBRARY_PATH="/usr/local/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LDFLAGS="-L/usr/local/lib${LDFLAGS:+:$LDFLAGS}"
 
 mkdir -p "$HOME/src/hyprland-stack" &&
 cd "$HOME/src/hyprland-stack"
 ```
+
+`PKG_CONFIG_PATH` selects header and metadata locations. `LIBRARY_PATH` and `LDFLAGS` affect link-time library selection, while `LD_LIBRARY_PATH` affects only the build shell. CMake reads `LDFLAGS` when `cmake --fresh` initializes a new build cache.
 
 The system pkg-config directories are included explicitly so CMake can find installed packages such as `pugixml` and `tomlplusplus`.
 
@@ -111,6 +116,13 @@ sudo ldconfig
 
 Tests, the debug GUI, documentation, and optional Lua plugin support are disabled to avoid unrelated dependencies. Tablet (`libwacom`) and multitouch (`mtdev`) support remain enabled. Disabling libinput's optional Lua plugin support does not remove Hyprland's separate Lua 5.5 requirement.
 
+Register `/usr/local/lib` with the dynamic linker so the login session does not select Artix's older `libinput.so.10`. This creates a new linker configuration file; it does not remove any Artix package.
+
+```bash
+printf '%s\n' '/usr/local/lib' | sudo tee /etc/ld.so.conf.d/00-liquidnix-local.conf
+sudo ldconfig
+```
+
 Verify that pkg-config selects the source build, not Artix's older library:
 
 ```bash
@@ -126,6 +138,14 @@ Expected output:
 ```
 
 If it prints `1.32.0` or `/usr`, stop and correct `PKG_CONFIG_PATH`. Do not build `aquamarine` or Hyprland against the older libinput.
+
+Also verify that the installed library exports the API required by the target Hyprland commit:
+
+```bash
+nm -D /usr/local/lib/libinput.so.10.13.0 | grep libinput_device_config_tap_set_multi_finger_drag_enabled
+```
+
+The command must print the symbol with `LIBINPUT_1.33` versioning. If it prints nothing, stop; do not retry the Hyprland link.
 
 Hyprland's CMake also requires `xkbcommon>=1.11.0`, `wayland-server>=1.22.91`, and `wayland-protocols>=1.49`. Check these before starting the long build:
 
@@ -189,7 +209,17 @@ build_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTE
 sudo ldconfig
 ```
 
-If the `Hyprland` directory already exists from an earlier attempt, the function checks out the target commit and reuses it. `cmake --fresh` clears the old CMake cache. Do not use the headers from the Artix `hyprland` package.
+If the `Hyprland` directory already exists from an earlier attempt, the function checks out the target commit and reuses it. `cmake --fresh` clears the old CMake cache and reapplies the environment from step 2. Do not use the headers from the Artix `hyprland` package.
+
+### Resume after the previous libinput link error
+
+If you already built libinput and the dependency stack but received an undefined reference to `libinput_device_config_tap_set_multi_finger_drag_enabled`, do not rebuild libinput. Apply the step 2 exports and the linker configuration from step 3, then rerun only `aquamarine` and Hyprland:
+
+```bash
+build_cmake_project aquamarine 590a73b01c70973ca057046fc78aa47602858e89 &&
+build_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTEMD=ON &&
+sudo ldconfig
+```
 
 ## 6. Verify the installation
 
@@ -208,10 +238,15 @@ The libinput version must be `1.33.0`. Both pkg-config prefixes must be `/usr/lo
 Check which libinput the Hyprland binary will load without the build shell's `LD_LIBRARY_PATH`:
 
 ```bash
-env -u LD_LIBRARY_PATH ldd /usr/local/bin/Hyprland | grep libinput
+env -u LD_LIBRARY_PATH ldd /usr/local/bin/Hyprland | grep '/usr/local/lib/libinput.so.10'
 ```
 
-It must resolve to `/usr/local/lib/libinput.so.10`, not `/usr/lib/libinput.so.10`. If it resolves to `/usr/lib`, the login session can load the older library even though the build succeeded. Ensure `/usr/local/lib` is included in the dynamic linker configuration and rerun `sudo ldconfig` before continuing.
+The command must print a line containing `/usr/local/lib/libinput.so.10`. If it prints nothing or shows `/usr/lib/libinput.so.10`, do not log in yet. Check the linker configuration and cache:
+
+```bash
+cat /etc/ld.so.conf.d/00-liquidnix-local.conf
+ldconfig -p | grep libinput
+```
 
 After logging into Hyprland, run `/usr/local/bin/hyprctl version` inside that session. It must report the target commit:
 
@@ -227,7 +262,7 @@ From the LiquidNix port checkout, with the environment from step 2 still active:
 make -C hyprland/plugin -B
 ```
 
-The plugin Makefile uses `pkg-config` to obtain the Hyprland headers, so the environment from step 2 must still be active.
+The plugin Makefile uses `pkg-config` to obtain the Hyprland headers and `LIBRARY_PATH` for link-time library selection, so the environment from step 2 must still be active.
 
 If you are using the packaged LiquidNix installer, its supported rebuild command is:
 
