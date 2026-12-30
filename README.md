@@ -214,7 +214,9 @@ The order matters: libinput is already installed, `aquamarine` is built after it
 Run this as one fail-fast chain. It configures Hyprland, prints the relevant linker inputs, and starts compilation only if `link.txt` contains `/usr/local/lib/libinput.so` and does not contain `/usr/lib/libinput.so`:
 
 ```bash
-configure_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 -DNO_SYSTEMD=ON &&
+configure_cmake_project Hyprland 5e2143268398081cdd8f58f135f171b109afad65 \
+  -DNO_SYSTEMD=ON \
+  -Dpkgcfg_lib_deps_input:FILEPATH=/usr/local/lib/libinput.so &&
 tr ' ' '\n' < Hyprland/build/CMakeFiles/Hyprland.dir/link.txt | grep -E 'libinput|libhyprland_lib|^-L' &&
 ! grep -q '/usr/lib/libinput.so' Hyprland/build/CMakeFiles/Hyprland.dir/link.txt &&
 grep -q '/usr/local/lib/libinput.so' Hyprland/build/CMakeFiles/Hyprland.dir/link.txt &&
