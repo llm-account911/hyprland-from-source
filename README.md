@@ -7,7 +7,7 @@ Build instructions for Hyprland from source for the LiquidNix port on Artix Linu
 - **Install prefix:** `/usr/local`
 - **System integration:** `NO_SYSTEMD=ON`
 
-> **Status:** libinput 1.33.0 and the dependency stack have built on Artix, but Hyprland's link attempts failed with an undefined reference to the new libinput API. Inspection showed that CMake selected `/usr/lib/libinput.so` even though pkg-config reported libinput 1.33.0. This guide adds `CMAKE_LIBRARY_PATH` and a configure-only `link.txt` check before compiling Hyprland. A complete end-to-end login test remains unverified.
+> **Status:** libinput 1.33.0 and the dependency stack have built on Artix. Hyprland built and installed successfully after CMake's `pkgcfg_lib_deps_input` cache entry was overridden to `/usr/local/lib/libinput.so`. The `link.txt` check and pkg-config verification passed. The LiquidNix plugin built successfully, and the test LiquidNix login worked.
 >
 > Artix's packaged libinput may be older than the version required by the target Hyprland commit. This guide builds libinput 1.33.0 from source before configuring Hyprland.
 
